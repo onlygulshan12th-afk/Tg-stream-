@@ -10,11 +10,11 @@ from telethon.sessions import StringSession
 from telethon.errors import FileReferenceExpiredError
 from telethon.tl.types import DocumentAttributeFilename, DocumentAttributeVideo
 
-API_ID = int(os.environ.get("API_ID", "0"))
-API_HASH = os.environ.get("API_HASH", "")
-SESSION_STRING = os.environ.get("SESSION_STRING", "")
-ACCESS_PIN = os.environ.get("ACCESS_PIN", "1234")
-PORT = int(os.environ.get("PORT", 8080))
+API_ID = int(os.environ.get("API_ID", "0").strip())
+API_HASH = os.environ.get("API_HASH", "").strip()
+SESSION_STRING = os.environ.get("SESSION_STRING", "").strip()
+ACCESS_PIN = os.environ.get("ACCESS_PIN", "1234").strip()
+PORT = int(os.environ.get("PORT", "8080").strip())
 CHUNK_SIZE = 262144  # 256 KB
 
 VIDEOS = {}
@@ -108,6 +108,10 @@ async def api_load_video(request):
 
     file_size, mime_type, file_name = get_file_meta(msg)
     vid_id = uuid.uuid4().hex[:10]
+
+    if len(VIDEOS) >= 100:
+        VIDEOS.pop(next(iter(VIDEOS)))
+
     VIDEOS[vid_id] = {
         "chat_id": chat_id,
         "msg_id": msg_id,
@@ -185,11 +189,11 @@ async def stream_handler(request):
     if is_range:
         headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
 
-    if request.method == "HEAD":
-        return web.Response(status=status_code, headers=headers)
-
     resp = web.StreamResponse(status=status_code, headers=headers)
     await resp.prepare(request)
+
+    if request.method == "HEAD":
+        return resp
 
     aligned_offset = (start // CHUNK_SIZE) * CHUNK_SIZE
     skip = start - aligned_offset
@@ -387,7 +391,17 @@ function setSpeed(rate, el) {
 
 function copyStreamUrl() {
   if (!currentStreamUrl) return;
-  navigator.clipboard.writeText(currentStreamUrl).then(() => alert("Stream link copy ho gaya!"));
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(currentStreamUrl).then(() => alert("Stream link copy ho gaya!"));
+  } else {
+    const t = document.createElement("textarea");
+    t.value = currentStreamUrl;
+    document.body.appendChild(t);
+    t.select();
+    document.execCommand("copy");
+    document.body.removeChild(t);
+    alert("Stream link copy ho gaya!");
+  }
 }
 </script>
 </body>
@@ -415,7 +429,10 @@ async def main():
         system_lang_code="en",
     )
 
-    await client.start()
+    await client.connect()
+    if not await client.is_user_authorized():
+        raise RuntimeError("SESSION_STRING invalid ya expire hai. Nayi session string generate karke Render mein dalein.")
+
     me = await client.get_me()
     print(f"[CLOUD READY] Connected as {me.first_name} on port {PORT}")
 
@@ -424,7 +441,6 @@ async def main():
     app.router.add_get("/health", health_check)
     app.router.add_post("/api/load", api_load_video)
     app.router.add_get("/stream/{vid_id}", stream_handler)
-    app.router.add_head("/stream/{vid_id}", stream_handler)
 
     runner = web.AppRunner(app)
     await runner.setup()
